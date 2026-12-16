@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../skills/export/scripts/pasters.py")
 spec = importlib.util.spec_from_file_location("pasters", SCRIPT)
@@ -130,6 +132,45 @@ class Redact(unittest.TestCase):
                      "Basic understanding of things", "https://pasters.io/abcde.md"):
             with self.subTest(line):
                 self.assertEqual(pasters.redact(line), (line, {}))
+
+
+class Browser(unittest.TestCase):
+    URL = "https://pasters.io/abcde.md"
+
+    def test_custom_command_gets_the_url(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "opener")
+            with open(script, "w") as f:
+                f.write('#!/bin/sh\nprintf %%s "$1" > %s/seen\n' % d)
+            os.chmod(script, 0o755)
+            with mock.patch.dict(os.environ, {"PASTERS_OPEN_CMD": script}):
+                self.assertEqual(pasters.open_url(self.URL), "opened")
+            with open(d + "/seen") as f:
+                self.assertEqual(f.read(), self.URL)
+
+    def test_only_iterm_clients_get_the_escape_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("iterm", "other"):
+                open(os.path.join(d, name), "w").close()
+            clients = "%s/iterm iTerm2 3.6.1\n%s/other xterm\n" % (d, d)
+            replies = [mock.Mock(stdout="$3\n"), mock.Mock(stdout=clients)]
+            with mock.patch.dict(os.environ, {"TMUX": "x"}), mock.patch.object(pasters.shutil, "which"), \
+                    mock.patch.object(pasters.subprocess, "run", side_effect=replies):
+                self.assertTrue(pasters.open_in_iterm(self.URL))
+            with open(d + "/iterm") as f:
+                self.assertEqual(f.read(), "\033]1337;OpenURL=:aHR0cHM6Ly9wYXN0ZXJzLmlvL2FiY2RlLm1k\a")
+            self.assertEqual(os.path.getsize(d + "/other"), 0)
+
+    def test_helper_respects_open_false(self):
+        with mock.patch.object(pasters, "copy", return_value="pbcopy"), \
+                mock.patch.object(pasters, "open_url", return_value="opened") as opener:
+            self.assertIn("not requested", pasters.call_tool("copy_paste_url", {"url": self.URL, "open": False}))
+            opener.assert_not_called()
+            self.assertIn("browser: opened", pasters.call_tool("copy_paste_url", {"url": self.URL}))
+
+    def test_no_browser_is_reported(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(pasters.shutil, "which", return_value=None):
+            self.assertIsNone(pasters.open_url(self.URL))
 
 
 class Safety(unittest.TestCase):

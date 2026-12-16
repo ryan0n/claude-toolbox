@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "pasters",
   "display_name": "Pasters",
-  "version": "1.1.0",
-  "description": "Upload a Claude conversation to pasters.io and copy the URL to the clipboard.",
+  "version": "1.2.0",
+  "description": "Upload a Claude conversation to pasters.io and copy the URL to the clipboard, then open it.",
   "author": { "name": "ryan0n", "url": "https://github.com/ryan0n" },
   "license": "MIT",
   "server": {

@@ -16,6 +16,7 @@ Export a whole Claude conversation as markdown to [pasters.io](https://pasters.i
 
 ## What it does
 
+- The paste also opens in a browser: on macOS, WSL and desktop Linux directly; from tmux, also over ssh, through an attached iTerm2. `--no-open` ("don't open it") skips that, and `PASTERS_OPEN_CMD` sets another command, which gets the URL as its last argument.
 - Pastes expire after 1 day unless you say otherwise. The delete link is shown once, at upload.
 - Only your messages and Claude's are included. `tools` adds tool calls and their output. Claude's reasoning is never included, nor are progress notes that Claude Code stores as reasoning.
 - Claude Code and locally run Cowork sessions are read from the transcript on disk. Chat has none, so there Claude writes the conversation out: slower, and not guaranteed verbatim.

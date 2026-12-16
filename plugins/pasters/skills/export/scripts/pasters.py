@@ -2,12 +2,13 @@
 """Export a Claude conversation as markdown to pasters.io and copy the URL.
 
 CLI:  pasters.py [--session ID | --transcript FILE | --markdown FILE|-] [--expires 1d|1w|1m|1y|never]
-                 [--title T] [--tools] [--no-redact] [--no-clipboard] [--dry-run FILE]
+                 [--title T] [--tools] [--no-redact] [--no-clipboard] [--no-open] [--dry-run FILE]
 MCP:  pasters.py --mcp   (stdio server, used by the Claude Desktop extension)
 
 Python 3.9+, standard library only.
 """
 import argparse
+import base64
 import glob
 import json
 import os
@@ -20,7 +21,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SITE = "https://pasters.io"
 USER_AGENT = "pasters-export/" + VERSION  # the site answers 403 to urllib's default
 MAX_BYTES = 8 * 1024 * 1024
@@ -284,15 +285,59 @@ def copy(text):
     return None
 
 
-def publish(markdown, expires=DEFAULT_EXPIRES, clean=True, clipboard=True):
+def open_in_iterm(url):
+    """Ask the iTerm2 windows attached to this tmux session, local or over ssh, to open the URL."""
+    if not os.environ.get("TMUX") or not shutil.which("tmux"):
+        return False
+    target = ["-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
+    sent = False
+    try:
+        session = subprocess.run(["tmux", "display-message", "-p"] + target + ["#{session_id}"],
+                                 capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        clients = subprocess.run(["tmux", "list-clients", "-t", session, "-F", "#{client_tty} #{client_termtype}"],
+                                 capture_output=True, text=True, timeout=5, check=True).stdout
+        for client in clients.splitlines():
+            tty, _, terminal = client.partition(" ")
+            if terminal.startswith("iTerm2"):
+                with open(tty, "wb", buffering=0) as f:
+                    f.write(b"\033]1337;OpenURL=:" + base64.b64encode(url.encode()) + b"\a")
+                sent = True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return sent
+
+
+def open_url(url):
+    """Returns how the URL was opened, or None."""
+    custom = os.environ.get("PASTERS_OPEN_CMD")
+    tries = [shlex.split(custom)] if custom else []
+    if sys.platform == "darwin":
+        tries.append(["/usr/bin/open"])
+    tries.append(["wslview"])
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        tries.append(["xdg-open"])
+    for command in tries:
+        if shutil.which(command[0]):
+            try:
+                subprocess.run(command + [url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10, check=True)
+                return "opened"
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return "sent to iTerm2" if open_in_iterm(url) else None
+
+
+def publish(markdown, expires=DEFAULT_EXPIRES, clean=True, clipboard=True, browser=True):
     counts = {}
     if clean:
         markdown, counts = redact(markdown)
     result = upload(markdown, expires or DEFAULT_EXPIRES)
     result["clipboard"] = copy(result["url"]) if clipboard else None
+    opened = open_url(result["url"]) if browser else "not requested"
     lines = ["url: " + result["url"],
              "clipboard: " + ("copied" if result["clipboard"] else "NOT copied (no working clipboard on this machine)"
                               if clipboard else "not requested"),
+             "browser: " + (opened or "NOT opened (no browser reachable from this machine)"),
              "expires: " + (expires or DEFAULT_EXPIRES),
              "size: %.1f KB" % (result["bytes"] / 1024.0),
              "redacted: " + (", ".join("%d %s" % (n, k) for k, n in counts.items()) or "nothing")
@@ -319,9 +364,10 @@ TOOLS = [
             "out. Ordinary Chat conversations have no transcript on disk: use paste_markdown for those.\n\n"
             "Anyone with the URL can read the paste, and every call creates a new one. Call this only when the user "
             "asked in this conversation for an export or paste, and once per request.\n\n"
-            "Recognizable secrets are redacted automatically. The URL is copied to the Mac's clipboard. The result "
-            "has the lines url, clipboard, expires, size, redacted and delete; give the user the url, whether it was "
-            "copied, the expiry, what was redacted, and the delete link, which cannot be recovered later."),
+            "Recognizable secrets are redacted automatically. The URL is copied to the Mac's clipboard and opened in "
+            "its browser. The result has the lines url, clipboard, browser, expires, size, redacted and delete; give "
+            "the user the url, whether it was copied and opened, the expiry, what was redacted, and the delete link, "
+            "which cannot be recovered later."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -348,9 +394,9 @@ TOOLS = [
             "asked in this conversation for an export or paste, and once per request.\n\n"
             "Recognizable secrets are redacted automatically, but not every secret is recognizable: replace any "
             "password, key or token you notice with [redacted] before calling. The URL is copied to the Mac's "
-            "clipboard. The result has the lines url, clipboard, expires, size, redacted and delete; give the user "
-            "the url, whether it was copied, the expiry, what was redacted, and the delete link, which cannot be "
-            "recovered later."),
+            "clipboard and opened in its browser. The result has the lines url, clipboard, browser, expires, size, "
+            "redacted and delete; give the user the url, whether it was copied and opened, the expiry, what was "
+            "redacted, and the delete link, which cannot be recovered later."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -363,30 +409,36 @@ TOOLS = [
     {
         "name": "copy_paste_url",
         "description": (
-            "Copy the URL of an existing pasters.io paste to the clipboard of the user's Mac. It uploads nothing. Use "
-            "it when an export ran somewhere without access to that clipboard, such as Cowork in the cloud or a "
-            "remote host, and reported the URL as NOT copied. export_session and paste_markdown copy their URL "
-            "themselves, so do not call this after them unless they report that it was not copied."),
+            "Copy the URL of an existing pasters.io paste to the clipboard of the user's Mac and open it in the "
+            "browser there. It uploads nothing. Use it when an export ran somewhere without access to that clipboard "
+            "or browser, such as Cowork in the cloud or a remote host, and reported the URL as NOT copied or NOT "
+            "opened. The result has the lines clipboard and browser. export_session and paste_markdown copy and open "
+            "their URL themselves, so do not call this after them unless they report that it was not copied."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "url": {"type": "string",
                         "description": "The paste URL exactly as reported, e.g. https://pasters.io/abcde.md. Other "
-                                       "URLs, including delete links, are rejected."}},
+                                       "URLs, including delete links, are rejected."},
+                "open": {"type": "boolean", "default": True,
+                         "description": "Also open the paste in the browser. Set false if the user asked not to open "
+                                        "it, or if the export already opened it or sent it to iTerm2."}},
             "required": ["url"]},
-        "annotations": {"title": "Copy paste URL to clipboard", "readOnlyHint": False, "destructiveHint": False,
-                        "idempotentHint": True, "openWorldHint": False},
+        "annotations": {"title": "Copy paste URL and open it", "readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": True},
     },
 ]
 PROMPTS = [{
     "name": "export",
     "title": "Export conversation to pasters.io",
-    "description": "Upload this conversation as markdown to pasters.io and copy the URL to the clipboard."}]
+    "description": "Upload this conversation as markdown to pasters.io, copy the URL to the clipboard and open it in a "
+                   "browser."}]
 INSTRUCTIONS = (
-    "Exports Claude conversations as markdown to pasters.io; runs on the user's Mac and copies the resulting URL to "
-    "its clipboard. Use export_session for Claude Code and locally run Cowork sessions, paste_markdown for ordinary "
-    "Chat, and copy_paste_url when an export made elsewhere could not reach the Mac's clipboard. Anyone with the URL "
-    "can read a paste, so upload only when the user asked for an export or paste in this conversation.")
+    "Exports Claude conversations as markdown to pasters.io; runs on the user's Mac, copies the resulting URL to its "
+    "clipboard and opens it in its browser. Use export_session for Claude Code and locally run Cowork sessions, "
+    "paste_markdown for ordinary Chat, and copy_paste_url when an export made elsewhere could not reach the Mac's "
+    "clipboard or browser. Anyone with the URL can read a paste, so upload only when the user asked for an export or "
+    "paste in this conversation.")
 CHAT_PROMPT = """\
 Export this whole conversation to pasters.io.
 
@@ -405,8 +457,9 @@ Replace any password, key or token you notice with [redacted].
 Format: start with `# <title>`, a short title for the conversation. Then give each message a `## User` or `## Claude` \
 heading, with `---` on a line of its own before each heading.
 
-Afterwards, tell me the URL, whether it was copied to the clipboard, and the delete link. Also tell me plainly about \
-any part you could not reproduce verbatim, for example earlier messages that are no longer in your context.
+Afterwards, tell me the URL, whether it was copied to the clipboard and opened in a browser, and the delete link. Also \
+tell me plainly about any part you could not reproduce verbatim, for example earlier messages that are no longer in \
+your context.
 """
 
 
@@ -426,7 +479,8 @@ def call_tool(name, args):
             raise Failure("not a pasters.io paste URL")
         if not copy(url):
             raise Failure("no clipboard on this machine")
-        return "clipboard: copied " + url
+        opened = "not requested" if args.get("open") is False else open_url(url) or "NOT opened"
+        return "clipboard: copied %s\nbrowser: %s" % (url, opened)
     raise Failure("unknown tool " + str(name))
 
 
@@ -485,6 +539,7 @@ def main():
     p.add_argument("--tools", action="store_true", help="include tool calls and their output")
     p.add_argument("--no-redact", action="store_true")
     p.add_argument("--no-clipboard", action="store_true")
+    p.add_argument("--no-open", action="store_true", help="do not open the paste in a browser")
     p.add_argument("--dry-run", metavar="FILE", help="write the markdown to FILE and upload nothing")
     a = p.parse_args()
     if a.mcp:
@@ -505,7 +560,7 @@ def main():
                 f.write(markdown)
             print("wrote %s, nothing uploaded; redacted: %s" % (a.dry_run, counts or "nothing"))
         else:
-            print(publish(markdown, a.expires, not a.no_redact, not a.no_clipboard))
+            print(publish(markdown, a.expires, not a.no_redact, not a.no_clipboard, not a.no_open))
     except (Failure, OSError) as e:
         sys.exit("failed: %s" % e)
 
