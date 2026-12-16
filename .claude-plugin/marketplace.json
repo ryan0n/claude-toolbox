@@ -1,0 +1,12 @@
+{
+  "name": "ryan0n",
+  "owner": { "name": "ryan0n", "url": "https://github.com/ryan0n" },
+  "metadata": { "description": "Plugins for Claude Code and Cowork from ryan0n/claude-toolbox." },
+  "plugins": [
+    {
+      "name": "pasters",
+      "source": "./plugins/pasters",
+      "description": "Export the whole conversation as markdown to pasters.io and copy the URL to the clipboard."
+    }
+  ]
+}

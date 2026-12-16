@@ -1,0 +1,9 @@
+{
+  "name": "pasters",
+  "description": "Export the whole conversation as markdown to pasters.io and copy the URL to the clipboard: /export-pasters or /pasters:export.",
+  "version": "1.1.0",
+  "author": { "name": "ryan0n", "url": "https://github.com/ryan0n" },
+  "repository": "https://github.com/ryan0n/claude-toolbox",
+  "license": "MIT",
+  "keywords": ["export", "transcript", "markdown", "pastebin", "pasters.io", "clipboard"]
+}

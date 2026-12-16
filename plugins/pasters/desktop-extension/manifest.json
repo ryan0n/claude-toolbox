@@ -1,0 +1,18 @@
+{
+  "manifest_version": "0.3",
+  "name": "pasters",
+  "display_name": "Pasters",
+  "version": "1.1.0",
+  "description": "Upload a Claude conversation to pasters.io and copy the URL to the clipboard.",
+  "author": { "name": "ryan0n", "url": "https://github.com/ryan0n" },
+  "license": "MIT",
+  "server": {
+    "type": "python",
+    "entry_point": "server/pasters.py",
+    "mcp_config": {
+      "command": "/usr/bin/python3",
+      "args": ["${__dirname}/server/pasters.py", "--mcp"]
+    }
+  },
+  "compatibility": { "platforms": ["darwin"] }
+}
